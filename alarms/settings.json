@@ -1,0 +1,76 @@
+{
+  "_note": "Copied to settings.json in the alarm repo and filled by the owner: the whole staging public key and its key id from step 25, and the floor each release number may not go below. The DNS answers and nameservers are MV Website's (2026-12-02, hosting-folio.md section 7); the three Firebase A records (code.staging.folio, code.admin.staging.folio, api.staging.folio) are added once the staging project shows their address (step 29), and the apex CAA set once the first live run shows how both resolvers write it. Public names alone; no secret. A check left out or empty is itself an alarm.",
+  "public_key": "RWTemQ2xcfGtgxZMSgEljqm5LcG/oaFDKvAenL2o0NnT7rjxJnIHJTiq",
+  "key_id": "83ADF171B10D99DE",
+  "code": [
+    {
+      "name": "staging starter",
+      "target": "starter",
+      "manifest": "https://staging.folio.magusverse.com",
+      "files": "https://staging.folio.magusverse.com/",
+      "min_release": 1
+    },
+    {
+      "name": "staging admin starter",
+      "target": "admin-starter",
+      "manifest": "https://admin.staging.folio.magusverse.com",
+      "files": "https://admin.staging.folio.magusverse.com/",
+      "min_release": 1
+    }
+  ],
+  "certs": {
+    "queries": [
+      "magusverse.com",
+      "%.magusverse.com"
+    ],
+    "window_days": 2,
+    "issuers": [
+      "Google Trust Services",
+      "Let's Encrypt"
+    ]
+  },
+  "dns": [
+    {
+      "name": "staging.folio.magusverse.com",
+      "type": "CNAME",
+      "expect": [
+        "magusverse.github.io."
+      ]
+    },
+    {
+      "name": "admin.staging.folio.magusverse.com",
+      "type": "CNAME",
+      "expect": [
+        "magusverse.github.io."
+      ]
+    },
+    {
+      "name": "magusverse.com",
+      "type": "A",
+      "expect": [
+        "199.36.158.100"
+      ]
+    },
+    {
+      "name": "www.magusverse.com",
+      "type": "CNAME",
+      "expect": [
+        "magusverse-site-516410.web.app."
+      ]
+    }
+  ],
+  "domain": {
+    "name": "magusverse.com",
+    "status": [
+      "client delete prohibited",
+      "client transfer prohibited"
+    ],
+    "min_days": 60,
+    "nameservers": [
+      "nsc1.squarespacedns.com",
+      "nsc2.squarespacedns.com",
+      "nsc3.squarespacedns.com",
+      "nsc4.squarespacedns.com"
+    ]
+  }
+}

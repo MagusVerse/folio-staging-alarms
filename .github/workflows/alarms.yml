@@ -1,0 +1,20 @@
+# The alarms on GitHub Actions (FOLIO-17 section C, piece B, 2026-12-02). Copied by the owner, by hand, to the alarm repo
+# as .github/workflows/alarms.yml. It runs no action of anyone's - only git and the runner's own Node - so nothing in it
+# needs pinning, and it can read the repo alone. A run that ends in an alarm fails, and GitHub's own failure email tells
+# the owner. It keeps no state and holds no secret.
+name: alarms
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  alarms:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: The alarm repo, as the owner pushed it
+        run: git clone --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" repo
+      - name: The alarms
+        run: node --version && node repo/alarms/alarms.js repo/alarms/settings.json
