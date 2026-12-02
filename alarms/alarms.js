@@ -9,13 +9,20 @@
 //            checks it (site/check.js and site/checker.wasm, the starter's own): the owner's signature by the pinned
 //            whole public key, the number not below the settings' floor, the expiry, then every served file's BLAKE2b
 //   certs    Certificate Transparency (crt.sh): a certificate for our names - the domain itself and every name under it -
-//            logged lately (by when it was logged, not the day it claims to start) from an issuer not on the list
+//            logged lately (by when it was logged, not the day it claims to start) from an issuer not on the list. crt.sh
+//            is slow and often turns GitHub's runners away, so each ask waits a minute and is tried three times, within
+//            4 minutes for the check; if it still does not answer, or answers with no certificate at all, Cert Spotter
+//            (SSLMate's public search, no account) is asked for the same domain, tried the same way within 3 minutes. It
+//            gives no time of logging and lists only certificates still valid, so there every valid certificate from an
+//            issuer off the list is an alarm (the owner's choice, 2026-12-02). Only when neither answers is it an alarm
+//            that Certificate Transparency could not be read
 //   dns      each record through two resolvers (Cloudflare's and Google's DNS-over-HTTPS), against what it should be and
 //            against each other
 //   domain   the registry's own record (RDAP, Verisign for .com): its locks, its nameservers, and an expiry not too near
 // Prints one line a check, and a last dated line saying how the run ended - the run's proof (Build Standard section 12);
 // any alarm, a source that cannot be reached, or settings without every check, ends with exit code 1, which GitHub's own
-// failure email, or the computer's notice (run-alarms.ps1), brings to the owner. It keeps no state and holds no secret.
+// failure email, or the computer's notice (run-alarms.ps1), brings to the owner. Every other ask waits at most 30 s, so a
+// run ends, its dated line printed, well inside the job's 30 minutes. It keeps no state and holds no secret.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -30,15 +37,47 @@ const DAY = 86400000;
 const norm = s => String(s).trim().toLowerCase().replace(/^"|"$/g, '').replace(/\.$/, '');
 const TYPE = {A: 1, NS: 2, CNAME: 5, MX: 15, TXT: 16, AAAA: 28, CAA: 257};
 
+// Every ask has a time-out, so a run always ends - with its dated line - well inside the job's own limit (workflow.yml).
+const ASK = 30000;
 async function getBytes(fetch, url) {
-  const r = await fetch(url, {redirect: 'error', headers: {accept: '*/*'}});
+  const r = await fetch(url, {redirect: 'error', headers: {accept: '*/*'}, signal: AbortSignal.timeout(ASK)});
   if (!r.ok) throw new Error(url + ' answered ' + r.status);
   return new Uint8Array(await r.arrayBuffer());
 }
-async function getJSON(fetch, url, accept) {
-  const r = await fetch(url, {redirect: 'follow', headers: {accept: accept || 'application/json'}});
+async function getJSON(fetch, url, accept, ms) {
+  const opt = {redirect: 'follow', headers: {accept: accept || 'application/json'}, signal: AbortSignal.timeout(ms || ASK)};
+  const r = await fetch(url, opt);
   if (!r.ok) throw new Error(url + ' answered ' + r.status);
   return r.json();
+}
+
+// Why an ask failed: Node's fetch says only "fetch failed" and keeps the reason (a time-out, a refused connection) in
+// its cause.
+function why(e) {
+  const c = e && e.cause;
+  return (e && e.message || String(e)) + (c && (c.code || c.message) ? ' (' + (c.code || c.message) + ')' : '');
+}
+
+// A slow source asked again: each try waits up to a minute, with a pause before the second and the third, and never
+// past the deadline its source has for the whole check (4 minutes for crt.sh, 3 for Cert Spotter).
+const PAUSES = [0, 10000, 30000];
+const PATIENCE = 60000;
+const CRT_SH_TIME = 240000, CERT_SPOTTER_TIME = 180000;
+const clock = o => o.now || Date.now;
+async function patiently(o, until, ask) {
+  const sleep = o.sleep || (ms => new Promise(r => setTimeout(r, ms)));
+  const now = clock(o);
+  let last = null;
+  for (const pause of PAUSES) {
+    if (pause) {
+      if (now() + pause >= until) break;
+      await sleep(pause);
+    }
+    const left = until - now();
+    if (left <= 0) break;
+    try { return await ask(Math.min(PATIENCE, left)); } catch (e) { last = e; }
+  }
+  throw last || new Error('no time left in its ' + Math.round((until - now()) / 1000) + ' s');
 }
 
 async function code(S, {fetch, today, CK}) {
@@ -61,21 +100,75 @@ async function code(S, {fetch, today, CK}) {
   return out;
 }
 
-async function certs(S, {fetch, today}) {
+const onList = (c, issuer) => (c.issuers || []).some(i => issuer.includes(i));
+const once = (r, i, a) => a.findIndex(x => x.id === r.id) === i;
+
+// A source that answers with no certificate at all has checked nothing: our names always have some, so that is no answer.
+async function crtSh(o, c) {
+  const until = clock(o)() + CRT_SH_TIME, rows = [];
+  for (const q of c.queries) {
+    const got = await patiently(o, until, ms => getJSON(o.fetch, 'https://crt.sh/?q=' + encodeURIComponent(q) + '&output=json', null, ms));
+    if (!Array.isArray(got)) throw new Error('it answered something other than a list');
+    rows.push(...got);
+  }
+  if (!rows.length) throw new Error('it answered no certificate at all');
+  if (rows.some(r => !r || typeof r !== 'object')) throw new Error('it answered a list with something other than certificates in it');
+  return rows;
+}
+
+// Cert Spotter, for each domain the crt.sh questions name ("%.example.com" is the domain's names under it): every
+// certificate still valid for it and every name under it, a page at a time.
+const CERT_SPOTTER = 'https://api.certspotter.com/v1/issuances';
+const PAGES = 20;
+async function certSpotter(o, c) {
+  const until = clock(o)() + CERT_SPOTTER_TIME, rows = [];
+  for (const d of [...new Set(c.queries.map(q => norm(q).replace(/^%\./, '')))]) {
+    let after = null;
+    for (let page = 0; ; page++) {
+      if (page === PAGES) throw new Error('more than ' + PAGES + ' pages for ' + d);
+      const url = CERT_SPOTTER + '?domain=' + encodeURIComponent(d) + '&include_subdomains=true&expand=dns_names&expand=issuer'
+        + (after ? '&after=' + encodeURIComponent(after) : '');
+      const got = await patiently(o, until, ms => getJSON(o.fetch, url, null, ms));
+      if (!Array.isArray(got) || got.some(r => !r || typeof r !== 'object')) throw new Error('it answered something other than a list of certificates');
+      if (!got.length) break;
+      rows.push(...got);
+      after = got[got.length - 1].id;
+    }
+  }
+  if (!rows.length) throw new Error('it lists no valid certificate for our names');
+  return rows.filter(once);
+}
+
+async function certs(S, o) {
+  try {
+    return await certsOf(S, o);
+  } catch (e) {
+    return [{ok: false, kind: 'certs', what: 'Certificate Transparency could not be read: ' + why(e)}];
+  }
+}
+
+async function certsOf(S, o) {
   const c = S.certs;
   if (!c) return [];
-  try {
-    const rows = [];
-    for (const q of c.queries) rows.push(...await getJSON(fetch, 'https://crt.sh/?q=' + encodeURIComponent(q) + '&output=json'));
-    const since = new Date(today.getTime() - (c.window_days || 2) * DAY);
+  const days = c.window_days || 2;
+  let rows = null, crtWhy = null;
+  try { rows = await crtSh(o, c); } catch (e) { crtWhy = why(e); }
+  if (rows) {
+    const since = new Date(o.today.getTime() - days * DAY);
     const logged = r => new Date(String(r.entry_timestamp || r.not_before).slice(0, 10) + 'T00:00:00Z');
-    const odd = rows.filter(r => logged(r) >= since && !(c.issuers || []).some(i => String(r.issuer_name || '').includes(i)))
-      .filter((r, i, a) => a.findIndex(x => x.id === r.id) === i);
+    const odd = rows.filter(r => logged(r) >= since && !onList(c, String(r.issuer_name || ''))).filter(once);
     if (odd.length) return odd.map(r => ({ok: false, kind: 'certs', what: 'a certificate for ' + String(r.name_value).replace(/\s+/g, ' ') + ' from ' + r.issuer_name + ' (crt.sh ' + r.id + ')'}));
-    return [{ok: true, kind: 'certs', what: 'no certificate from an issuer off the list in ' + (c.window_days || 2) + ' days'}];
-  } catch (e) {
-    return [{ok: false, kind: 'certs', what: 'Certificate Transparency could not be read: ' + (e && e.message || e)}];
+    return [{ok: true, kind: 'certs', what: 'no certificate from an issuer off the list in ' + days + ' days'}];
   }
+  let valid;
+  try { valid = await certSpotter(o, c); } catch (e) {
+    return [{ok: false, kind: 'certs', what: 'Certificate Transparency could not be read: crt.sh: ' + crtWhy + '; Cert Spotter: ' + why(e)}];
+  }
+  const issuer = r => [r.issuer && r.issuer.friendly_name, r.issuer && r.issuer.name].filter(Boolean).join(', ');
+  const odd = valid.filter(r => !onList(c, issuer(r)));
+  if (odd.length) return odd.map(r => ({ok: false, kind: 'certs', what: 'a certificate for ' + (r.dns_names || []).join(' ') + ' from ' + (issuer(r) || 'an issuer not named')
+    + ' (Cert Spotter ' + r.id + ', valid until ' + String(r.not_after).slice(0, 10) + '; crt.sh did not answer: ' + crtWhy + ')'}));
+  return [{ok: true, kind: 'certs', what: 'no valid certificate from an issuer off the list, of ' + valid.length + ' (Cert Spotter; crt.sh did not answer: ' + crtWhy + ')'}];
 }
 
 const RESOLVERS = [['Cloudflare', 'https://cloudflare-dns.com/dns-query'], ['Google', 'https://dns.google/resolve']];
