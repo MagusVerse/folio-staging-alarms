@@ -12,9 +12,9 @@ permissions:
 jobs:
   alarms:
     runs-on: ubuntu-24.04
-    # Above the alarms' own worst case (every ask timed: 4 minutes for crt.sh, 3 for Cert Spotter, 30 s for any other),
-    # so a run always ends with its dated line, never cut off by GitHub.
-    timeout-minutes: 30
+    # Above the alarms' own worst case (every ask timed: 4 minutes for crt.sh, 3 for Cert Spotter, 8 for each served
+    # release, 30 s for any other ask), so a run always ends with its dated line, never cut off by GitHub.
+    timeout-minutes: 60
     steps:
       - name: The alarm repo, as the owner pushed it
         run: git clone --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" repo

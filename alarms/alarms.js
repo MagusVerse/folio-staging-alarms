@@ -7,7 +7,10 @@
 // choice, 2026-12-02; arch/data-map.md):
 //   code     each served release - the app's on its code origin, the starter's on its own domain - checked as a device
 //            checks it (site/check.js and site/checker.wasm, the starter's own): the owner's signature by the pinned
-//            whole public key, the number not below the settings' floor, the expiry, then every served file's BLAKE2b
+//            whole public key, the number not below the settings' floor, the expiry, then every served file's BLAKE2b.
+//            A file the host fails to serve - a 5xx, a network error or a body broken off, as GitHub Pages now and then
+//            does - is asked again the same way, within 100 s a file and 8 minutes a release; a 404, a redirect, wrong
+//            bytes or a bad signature is the alarm at once (the owner's choice, 2026-12-02, after staging's first runs)
 //   certs    Certificate Transparency (crt.sh): a certificate for our names - the domain itself and every name under it -
 //            logged lately (by when it was logged, not the day it claims to start) from an issuer not on the list. crt.sh
 //            is slow and often turns GitHub's runners away, so each ask waits a minute and is tried three times, within
@@ -21,8 +24,9 @@
 //   domain   the registry's own record (RDAP, Verisign for .com): its locks, its nameservers, and an expiry not too near
 // Prints one line a check, and a last dated line saying how the run ended - the run's proof (Build Standard section 12);
 // any alarm, a source that cannot be reached, or settings without every check, ends with exit code 1, which GitHub's own
-// failure email, or the computer's notice (run-alarms.ps1), brings to the owner. Every other ask waits at most 30 s, so a
-// run ends, its dated line printed, well inside the job's 30 minutes. It keeps no state and holds no secret.
+// failure email, or the computer's notice (run-alarms.ps1), brings to the owner. Every other ask waits at most 30 s, and
+// each release has its 8 minutes, so a run ends, its dated line printed, well inside the job's 60 minutes (four releases
+// at most: 32 minutes, with Certificate Transparency's 7, DNS and the domain). It keeps no state and holds no secret.
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -39,10 +43,24 @@ const TYPE = {A: 1, NS: 2, CNAME: 5, MX: 15, TXT: 16, AAAA: 28, CAA: 257};
 
 // Every ask has a time-out, so a run always ends - with its dated line - well inside the job's own limit (workflow.yml).
 const ASK = 30000;
-async function getBytes(fetch, url) {
-  const r = await fetch(url, {redirect: 'error', headers: {accept: '*/*'}, signal: AbortSignal.timeout(ASK)});
-  if (!r.ok) throw new Error(url + ' answered ' + r.status);
-  return new Uint8Array(await r.arrayBuffer());
+// A served file's bytes. A server error (5xx), a network failure or a body broken off is marked `retry`: a host's blip,
+// worth asking again. Any other answer - a 404, a redirect, and later wrong bytes or a bad signature - is the alarm
+// itself, never retried. (Node's fetch refuses a redirect as "fetch failed" with "unexpected redirect" as its cause.)
+const REDIRECT = /redirect/i;
+async function getBytes(fetch, url, ms) {
+  let r;
+  try {
+    r = await fetch(url, {redirect: 'error', headers: {accept: '*/*'}, signal: AbortSignal.timeout(ms || ASK)});
+  } catch (e) {
+    const moved = REDIRECT.test(String(e && e.cause && e.cause.message || ''));
+    throw Object.assign(new Error(url + (moved ? ' redirected elsewhere' : ': ' + why(e))), {retry: !moved});
+  }
+  if (!r.ok) throw Object.assign(new Error(url + ' answered ' + r.status), {retry: r.status >= 500});
+  try {
+    return new Uint8Array(await r.arrayBuffer());
+  } catch (e) {
+    throw Object.assign(new Error(url + ' broke off: ' + why(e)), {retry: true});
+  }
 }
 async function getJSON(fetch, url, accept, ms) {
   const opt = {redirect: 'follow', headers: {accept: accept || 'application/json'}, signal: AbortSignal.timeout(ms || ASK)};
@@ -59,12 +77,14 @@ function why(e) {
 }
 
 // A slow source asked again: each try waits up to a minute, with a pause before the second and the third, and never
-// past the deadline its source has for the whole check (4 minutes for crt.sh, 3 for Cert Spotter).
+// past the deadline its source has for the whole check (4 minutes for crt.sh, 3 for Cert Spotter, 100 s for each served
+// file within 8 minutes a code target). With `worth`, only an error it says is worth it is tried again; any other is
+// thrown at once.
 const PAUSES = [0, 10000, 30000];
 const PATIENCE = 60000;
-const CRT_SH_TIME = 240000, CERT_SPOTTER_TIME = 180000;
+const CRT_SH_TIME = 240000, CERT_SPOTTER_TIME = 180000, FILE_TIME = 100000, TARGET_TIME = 480000;
 const clock = o => o.now || Date.now;
-async function patiently(o, until, ask) {
+async function patiently(o, until, ask, worth) {
   const sleep = o.sleep || (ms => new Promise(r => setTimeout(r, ms)));
   const now = clock(o);
   let last = null;
@@ -75,21 +95,33 @@ async function patiently(o, until, ask) {
     }
     const left = until - now();
     if (left <= 0) break;
-    try { return await ask(Math.min(PATIENCE, left)); } catch (e) { last = e; }
+    try { return await ask(Math.min(PATIENCE, left)); } catch (e) {
+      if (worth && !worth(e)) throw e;
+      last = e;
+    }
   }
-  throw last || new Error('no time left in its ' + Math.round((until - now()) / 1000) + ' s');
+  throw last || new Error('no time left');
 }
 
-async function code(S, {fetch, today, CK}) {
+// Each served release: every file fetched with the host's blips tried again (getBytes) - each file its own 100 s for
+// that, and the whole target 8 minutes, so a release of a few hundred files fits and a run still ends in time.
+async function code(S, o) {
+  const {today, CK} = o;
+  const now = clock(o);
   const out = [];
   for (const t of S.code || []) {
+    const end = now() + TARGET_TIME;
+    const get = url => {
+      if (now() >= end) throw new Error(url + ': the ' + TARGET_TIME / 60000 + ' minutes for this release ran out before it');
+      return patiently(o, Math.min(now() + FILE_TIME, end), ms => getBytes(o.fetch, url, Math.min(ms, ASK)), e => e.retry === true);
+    };
     try {
-      const body = await getBytes(fetch, t.manifest + '/release.json');
-      const sigText = new TextDecoder().decode(await getBytes(fetch, t.manifest + '/release.json.minisig'));
+      const body = await get(t.manifest + '/release.json');
+      const sigText = new TextDecoder().decode(await get(t.manifest + '/release.json.minisig'));
       const man = CK.C.manifest(CK.K, {body, sigText, keyText: S.public_key, keyId: S.key_id, target: t.target,
         seen: {highest: t.min_release || 1, digest: null}, today});
       for (const [rel, f] of Object.entries(man.files)) {
-        const b = await getBytes(fetch, t.files.replace('{n}', String(man.release)) + rel);
+        const b = await get(t.files.replace('{n}', String(man.release)) + rel);
         CK.C.file(CK.K, rel, f, b);
       }
       out.push({ok: true, kind: 'code', what: t.name + ': release ' + man.release + ', ' + Object.keys(man.files).length + ' files as signed, until ' + man.expires});
