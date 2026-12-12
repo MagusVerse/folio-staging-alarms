@@ -16,7 +16,7 @@
 // its SHA-256 is CHECKER_WASM_SHA256, which code/vault/build.py writes. No eval; nothing here reaches the network.
 'use strict';
 (function (root) {
-  const CHECKER_WASM_SHA256 = 'a6b0bac78a4a4b330b56c270388f9ae2d35204529da4a027ca3266a8837cc92a';
+  const CHECKER_WASM_SHA256 = '5f33e0ee21d286e78df0a73b347311bae9baa4a041ea2e59b4373c8ed14aac3c';
   const COMMENT = /^magusfolio ([a-z][a-z0-9-]{0,31}) release ([1-9][0-9]{0,15}) commit ([0-9a-f]{40}) expires ([0-9]{4}-[0-9]{2}-[0-9]{2})$/;
   const SAFE_PART = /^[A-Za-z0-9._@+-]+$/;
   const MAX_DAYS = 90, SKEW_DAYS = 2;
@@ -104,7 +104,7 @@
     if (body.some(b => b > 0x7e || (b < 0x20 && b !== 0x0a))) refuse('the manifest is not its JSON');
     let man;
     try { man = JSON.parse(new TextDecoder().decode(body)); } catch (e) { refuse('the manifest is not its JSON'); }
-    if (!man || typeof man !== 'object' || Array.isArray(man) || Object.keys(man).sort().join() !== 'commit,expires,files,release,target,v' || man.v !== 1) refuse('the manifest is not of this format');
+    if (!man || typeof man !== 'object' || Array.isArray(man) || Object.keys(man).sort().join() !== 'commit,expires,files,gated,release,target,v' || man.v !== 2) refuse('the manifest is not of this format');
     if (canonical(man) !== new TextDecoder().decode(body)) refuse('the manifest is not in its one canonical form');
     const m = COMMENT.exec(s.trusted);
     if (man.target !== (target || 'app')) refuse('a release made for ' + man.target + ', not ' + (target || 'app'));
@@ -125,7 +125,11 @@
       if (!safe(rel)) refuse('a path that leaves the release: ' + rel);
       if (!f || typeof f !== 'object' || Object.keys(f).sort().join() !== 'blake2b,size' || !Number.isSafeInteger(f.size) || f.size < 0 || !/^[0-9a-f]{128}$/.test(f.blake2b)) refuse("a file's entry is malformed: " + rel);
     }
-    return {target: man.target, release: man.release, commit: man.commit, expires: man.expires, files, digest: d};
+    // Plan code (2.18): files the starter asks of the accounts API, for the account signed in, never of the code origin.
+    const gated = man.gated;
+    if (!Array.isArray(gated) || gated.some((g, i) => typeof g !== 'string' || !Object.prototype.hasOwnProperty.call(files, g) || (i && !(gated[i - 1] < g))))
+      refuse('the gated list is not a sorted list of the release’s own files');
+    return {target: man.target, release: man.release, commit: man.commit, expires: man.expires, files, gated, digest: d};
   }
 
   // One file's bytes against its entry.

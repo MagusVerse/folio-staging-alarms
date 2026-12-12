@@ -120,11 +120,15 @@ async function code(S, o) {
       const sigText = new TextDecoder().decode(await get(t.manifest + '/release.json.minisig'));
       const man = CK.C.manifest(CK.K, {body, sigText, keyText: S.public_key, keyId: S.key_id, target: t.target,
         seen: {highest: t.min_release || 1, digest: null}, today});
-      for (const [rel, f] of Object.entries(man.files)) {
+      // Plan code (2.18) is served by the accounts API to a signed-in account alone, never by the code origin: not asked.
+      const gated = new Set(man.gated || []);
+      const served = Object.entries(man.files).filter(([rel]) => !gated.has(rel));
+      for (const [rel, f] of served) {
         const b = await get(t.files.replace('{n}', String(man.release)) + rel);
         CK.C.file(CK.K, rel, f, b);
       }
-      out.push({ok: true, kind: 'code', what: t.name + ': release ' + man.release + ', ' + Object.keys(man.files).length + ' files as signed, until ' + man.expires});
+      out.push({ok: true, kind: 'code', what: t.name + ': release ' + man.release + ', ' + served.length + ' files as signed'
+        + (gated.size ? ' (and ' + gated.size + ' of plan code, served by the API alone)' : '') + ', until ' + man.expires});
     } catch (e) {
       out.push({ok: false, kind: 'code', what: t.name + ': ' + (e && e.message || e)});
     }

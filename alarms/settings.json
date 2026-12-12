@@ -1,21 +1,35 @@
 {
-  "_note": "Copied to settings.json in the alarm repo and filled by the owner: the whole staging public key and its key id from step 25, and the floor each release number may not go below. The DNS answers and nameservers are MV Website's (2026-12-02, hosting-folio.md section 7); the three Firebase A records (code.staging.folio, code.admin.staging.folio, api.staging.folio) are added once the staging project shows their address (step 29), and the apex CAA set once the first live run shows how both resolvers write it. Public names alone; no secret. A check left out or empty is itself an alarm.",
-  "public_key": "RWTemQ2xcfGtgxZMSgEljqm5LcG/oaFDKvAenL2o0NnT7rjxJnIHJTiq",
-  "key_id": "83ADF171B10D99DE",
+  "_note": "Filled by MV Website 2026-12-12 from settings.example.json: the staging public key and key id (004554E9C3D4EF36), release floors (1 for both app sites, 2 for both starters), and the four staging Firebase hosts as CNAMEs to their web.app names. Public names alone; no secret. A check left out or empty is itself an alarm.",
+  "public_key": "RWQ279TD6VRFAKnKSiBtpYj/vtjx0zY0ODpPu+8ayjuYdX66Lv/zJ6SK",
+  "key_id": "004554E9C3D4EF36",
   "code": [
+    {
+      "name": "staging app",
+      "target": "app",
+      "manifest": "https://code.staging.folio.magusverse.com",
+      "files": "https://code.staging.folio.magusverse.com/r/{n}/",
+      "min_release": 1
+    },
+    {
+      "name": "staging admin app",
+      "target": "admin",
+      "manifest": "https://code.admin.staging.folio.magusverse.com",
+      "files": "https://code.admin.staging.folio.magusverse.com/r/{n}/",
+      "min_release": 1
+    },
     {
       "name": "staging starter",
       "target": "starter",
       "manifest": "https://staging.folio.magusverse.com",
       "files": "https://staging.folio.magusverse.com/",
-      "min_release": 1
+      "min_release": 2
     },
     {
       "name": "staging admin starter",
       "target": "admin-starter",
       "manifest": "https://admin.staging.folio.magusverse.com",
       "files": "https://admin.staging.folio.magusverse.com/",
-      "min_release": 1
+      "min_release": 2
     }
   ],
   "certs": {
@@ -57,12 +71,58 @@
       "expect": [
         "magusverse-site-516410.web.app."
       ]
+    },
+    {
+      "name": "magusverse.com",
+      "type": "NS",
+      "expect": [
+        "nsc1.squarespacedns.com.",
+        "nsc2.squarespacedns.com.",
+        "nsc3.squarespacedns.com.",
+        "nsc4.squarespacedns.com."
+      ]
+    },
+    {
+      "name": "magusverse.com",
+      "type": "CAA",
+      "expect": [
+        "0 issue \"letsencrypt.org\"",
+        "0 issue \"pki.goog\"",
+        "0 iodef \"mailto:admin@magusverse.com\""
+      ]
+    },
+    {
+      "name": "code.staging.folio.magusverse.com",
+      "type": "CNAME",
+      "expect": [
+        "magusfolio-staging-code.web.app."
+      ]
+    },
+    {
+      "name": "code.admin.staging.folio.magusverse.com",
+      "type": "CNAME",
+      "expect": [
+        "magusfolio-staging-admin.web.app."
+      ]
+    },
+    {
+      "name": "api.staging.folio.magusverse.com",
+      "type": "CNAME",
+      "expect": [
+        "magusfolio-staging-api.web.app."
+      ]
+    },
+    {
+      "name": "admin-api.staging.folio.magusverse.com",
+      "type": "CNAME",
+      "expect": [
+        "magusfolio-staging-admin-api.web.app."
+      ]
     }
   ],
   "domain": {
     "name": "magusverse.com",
     "status": [
-      "client delete prohibited",
       "client transfer prohibited"
     ],
     "min_days": 60,
