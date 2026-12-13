@@ -138,7 +138,66 @@
     return true;
   }
 
-  const api = {CHECKER_WASM_SHA256, MAX_DAYS, Refused, checker, publicKey, signature, canonical, safe, manifest, file, hex, b64};
+  // A starter's settings-change statement (layer 3; MV Security's design, 2026-12-13): the one way a starter may change
+  // the settings a device's installed starter runs on - its key, its key id, its API or code origin. A small text file in
+  // the new bundle, of fixed lines:
+  //   magusfolio-starter-settings-change v1
+  //   target: app | admin
+  //   old-key-id: <16 hex>
+  //   new-key-id: <16 hex, the old one's when the key is unchanged>
+  //   new-public-key: <the minisign public key's base64 line>
+  //   api-host: <the API's https origin>
+  //   code-host: <the code's https origin>
+  //   date: <YYYY-MM-DD>
+  // signed with minisign by the old key and, when the key changes, by the new one as well (proof it is held), each as a
+  // release is: prehashed ED alone, both signatures, the trusted comment "settings-change <old> -> <new> <target> <date>".
+  // Its first line is fixed, so a release manifest cannot pass as one; its old key id and target must be the installed
+  // record's, and every other line exactly this starter's own settings. `record` and `mine`: {target, key_id, public_key,
+  // api, code}. The parsed statement, or Refused saying why.
+  const CHANGE_HEAD = 'magusfolio-starter-settings-change v1';
+  const CHANGE_KEYS = ['target', 'old-key-id', 'new-key-id', 'new-public-key', 'api-host', 'code-host', 'date'];
+  const keyLine = text => { const ls = String(text || '').trim().split(/\r?\n/).map(l => l.trim()).filter(Boolean); return ls[ls.length - 1] || ''; };
+  function settingsChange(C, {text, sigOld, sigNew, record, mine}) {
+    if (typeof text !== 'string' || !text) refuse("this starter's settings are not the ones installed here, and it brings no settings-change statement");
+    const body = utf8(text);
+    if (body.length > 2048 || body.some(b => b > 0x7e || (b < 0x20 && b !== 0x0a))) refuse('the settings-change statement is not plain text');
+    if (!text.endsWith('\n')) refuse('the settings-change statement does not end its last line');
+    const lines = text.slice(0, -1).split('\n');
+    if (lines.length !== 1 + CHANGE_KEYS.length || lines[0] !== CHANGE_HEAD) refuse('not a settings-change statement of this version');
+    const v = {};
+    CHANGE_KEYS.forEach((k, i) => {
+      const l = lines[i + 1];
+      if (!l.startsWith(k + ': ')) refuse("the settings-change statement's line " + (i + 2) + ' is not ' + k);
+      v[k] = l.slice(k.length + 2);
+    });
+    if (!/^[0-9A-F]{16}$/.test(v['old-key-id']) || !/^[0-9A-F]{16}$/.test(v['new-key-id']) || !dayOf(v.date)) refuse('the settings-change statement is malformed');
+    if (!record || v.target !== record.target || v['old-key-id'] !== String(record.key_id).toUpperCase())
+      refuse('the settings-change statement is not for the starter installed here');
+    if (!mine || v.target !== mine.target || v['new-key-id'] !== String(mine.key_id).toUpperCase() || v['new-public-key'] !== keyLine(mine.public_key)
+        || v['api-host'] !== mine.api || v['code-host'] !== mine.code)
+      refuse("the settings-change statement does not name this starter's own settings");
+    const trusted = 'settings-change ' + v['old-key-id'] + ' -> ' + v['new-key-id'] + ' ' + v.target + ' ' + v.date;
+    const signedBy = (keyText, keyId, sigText, who) => {
+      if (typeof sigText !== 'string' || !sigText) refuse('the settings-change statement is not signed by ' + who);
+      const key = publicKey(keyText);
+      if (key.id !== String(keyId).toUpperCase()) refuse('the key of ' + who + ' is not its key id');
+      const s = signature(sigText);
+      if (s.alg !== 'ED') refuse('only the prehashed ED is accepted for the settings-change statement');
+      if (!same(s.kid, key.kid)) refuse('the settings-change statement is signed by another key than ' + who);
+      if (!C.verify(key.pk, C.blake2b(body), s.sig)) refuse("the settings-change statement's signature by " + who + ' does not hold');
+      if (!C.verify(key.pk, concat(s.sig, utf8(s.trusted)), s.glob)) refuse("the trusted comment's signature by " + who + ' does not hold');
+      if (s.trusted !== trusted) refuse("the settings-change statement's trusted comment is not " + trusted);
+    };
+    signedBy(record.public_key, record.key_id, sigOld, 'the installed key');
+    // The same key id names the same key: never another key slipped in under the old one's id.
+    if (v['new-key-id'] === v['old-key-id'] && v['new-public-key'] !== keyLine(record.public_key))
+      refuse('the settings-change statement keeps the key id but names another key');
+    if (v['new-key-id'] !== v['old-key-id']) signedBy(mine.public_key, mine.key_id, sigNew, 'the new key');
+    return v;
+  }
+
+  const api = {CHECKER_WASM_SHA256, MAX_DAYS, Refused, checker, publicKey, signature, canonical, safe, manifest, file, hex, b64,
+    settingsChange, CHANGE_HEAD};
   root.MVCheck = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof self !== 'undefined' ? self : globalThis);
